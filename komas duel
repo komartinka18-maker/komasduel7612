@@ -1,0 +1,622 @@
+-- Koma Hub - 22S Duels Style UI + Functionality
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+
+local Player = Players.LocalPlayer
+
+-- UI Colors
+local UI_BG_COLOR = Color3.new(0.05, 0.05, 0.05)
+local UI_ACCENT_COLOR = Color3.fromRGB(140, 50, 255)
+local UI_TEXT_COLOR = Color3.new(1,1,1)
+local UI_TEXT_COLOR_DARK = Color3.new(0,0,0)
+
+-- Configuration and state
+local Config = {
+    SpeedBoostEnabled = false,
+    SpeedBoostValue = 30,
+    SpinBotEnabled = false,
+    SpinSpeed = 30,
+    AutoStealEnabled = false,
+    AutoStealRadius = 45,
+    StealWhenHold = false,
+    AntiRagdollEnabled = false,
+    UnwalkEnabled = false,
+    Keybinds = {
+        SpeedBoost = Enum.KeyCode.V,
+        SpinBot = Enum.KeyCode.X,
+        AutoSteal = Enum.KeyCode.N,
+        SomeOther = Enum.KeyCode.Q, -- pl Galaxy vagy egyéb
+    },
+}
+
+-- Store Connections
+local Connections = {}
+
+-- UI Elements storage for easy access
+local UI = {}
+
+-- Helper function: Create UI with rounded corners and neon border
+local function CreateFrame(parent, size, position, name)
+    local frame = Instance.new("Frame")
+    frame.Name = name or "Frame"
+    frame.Size = size
+    frame.Position = position
+    frame.BackgroundColor3 = UI_BG_COLOR
+    frame.BorderSizePixel = 0
+    frame.Parent = parent
+
+    local uicorner = Instance.new("UICorner")
+    uicorner.CornerRadius = UDim.new(0, 6)
+    uicorner.Parent = frame
+
+    local border = Instance.new("Frame")
+    border.Name = "Border"
+    border.Size = UDim2.new(1, 4, 1, 4)
+    border.Position = UDim2.new(0, -2, 0, -2)
+    border.BackgroundColor3 = UI_ACCENT_COLOR
+    border.BorderSizePixel = 0
+    border.ZIndex = frame.ZIndex - 1
+    border.Parent = frame
+
+    local borderCorner = Instance.new("UICorner")
+    borderCorner.CornerRadius = UDim.new(0, 8)
+    borderCorner.Parent = border
+
+    return frame
+end
+
+local function CreateTextLabel(parent, text, position, size, fontSize, bold)
+    local label = Instance.new("TextLabel")
+    label.Parent = parent
+    label.Text = text
+    label.Size = size or UDim2.new(1, 0, 0, 20)
+    label.Position = position or UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = UI_ACCENT_COLOR
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = fontSize or 16
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextWrapped = true
+    label.RichText = true
+    label.TextStrokeColor3 = UI_TEXT_COLOR_DARK
+    label.TextStrokeTransparency = 0
+    if bold then
+        label.Font = Enum.Font.GothamBlack
+    end
+    return label
+end
+
+local function CreateToggle(parent, labelText, position, initialValue)
+    local container = Instance.new("Frame")
+    container.BackgroundTransparency = 1
+    container.Size = UDim2.new(1, 0, 0, 30)
+    container.Position = position
+    container.Parent = parent
+
+    local label = CreateTextLabel(container, labelText, UDim2.new(0, 0, 0, 5), UDim2.new(0.7, 0, 1, 0), 16)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = container
+
+    local toggle = Instance.new("TextButton")
+    toggle.Size = UDim2.new(0, 40, 0, 20)
+    toggle.Position = UDim2.new(0.75, 0, 0, 5)
+    toggle.BackgroundColor3 = initialValue and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    toggle.Text = initialValue and "ON" or "OFF"
+    toggle.TextColor3 = UI_TEXT_COLOR
+    toggle.Font = Enum.Font.GothamBold
+    toggle.TextSize = 14
+    toggle.Parent = container
+
+    return container, toggle
+end
+
+local function CreateSlider(parent, labelText, position, minValue, maxValue, initialValue)
+    local container = Instance.new("Frame")
+    container.BackgroundTransparency = 1
+    container.Size = UDim2.new(1, 0, 0, 40)
+    container.Position = position
+    container.Parent = parent
+
+    local label = CreateTextLabel(container, labelText .. ": " .. tostring(initialValue), UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 15), 14)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+
+    label.Parent = container
+
+    local sliderBar = Instance.new("Frame")
+    sliderBar.Size = UDim2.new(1, -20, 0, 6)
+    sliderBar.Position = UDim2.new(0, 10, 0, 25)
+    sliderBar.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    sliderBar.Parent = container
+
+    local sliderFill = Instance.new("Frame")
+    sliderFill.Size = UDim2.new((initialValue - minValue) / (maxValue - minValue), 0, 1, 0)
+    sliderFill.BackgroundColor3 = UI_ACCENT_COLOR
+    sliderFill.Parent = sliderBar
+
+    local thumb = Instance.new("TextButton")
+    thumb.Size = UDim2.new(0, 16, 0, 20)
+    thumb.Position = UDim2.new((initialValue - minValue) / (maxValue - minValue), -8, 0, -7)
+    thumb.BackgroundColor3 = UI_ACCENT_COLOR
+    thumb.Text = ""
+    thumb.Parent = sliderBar
+    thumb.AutoButtonColor = false
+    thumb.Active = true
+    thumb.Draggable = true
+
+    -- Drag logic
+    local dragging = false
+
+    local function updateSlider(input)
+        local relativeX = math.clamp(input.Position.X - sliderBar.AbsolutePosition.X, 0, sliderBar.AbsoluteSize.X)
+        local percent = relativeX / sliderBar.AbsoluteSize.X
+        local value = math.floor(minValue + (maxValue - minValue) * percent)
+        sliderFill.Size = UDim2.new(percent, 0, 1, 0)
+        thumb.Position = UDim2.new(percent, -8, 0, -7)
+        label.Text = labelText .. ": " .. tostring(value)
+        return value
+    end
+
+    thumb.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+        end
+    end)
+
+    thumb.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local newVal = updateSlider(input)
+            if container.OnValueChanged then
+                container.OnValueChanged(newVal)
+            end
+        end
+    end)
+
+    container.GetValue = function()
+        local percent = sliderFill.Size.X.Scale
+        return math.floor(minValue + (maxValue - minValue) * percent)
+    end
+
+    container.SetValue = function(value)
+        local percent = (value - minValue) / (maxValue - minValue)
+        sliderFill.Size = UDim2.new(percent, 0, 1, 0)
+        thumb.Position = UDim2.new(percent, -8, 0, -7)
+        label.Text = labelText .. ": " .. tostring(value)
+    end
+
+    container.SetValue(initialValue)
+
+    return container
+end
+
+local function CreateKeybindSelector(parent, labelText, position, currentKey)
+    local container = Instance.new("Frame")
+    container.BackgroundTransparency = 1
+    container.Size = UDim2.new(1, 0, 0, 30)
+    container.Position = position
+    container.Parent = parent
+
+    local label = CreateTextLabel(container, labelText, UDim2.new(0, 0, 0, 5), UDim2.new(0.7, 0, 1, 0), 16)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = container
+
+    local keyLabel = Instance.new("TextLabel")
+    keyLabel.Size = UDim2.new(0, 40, 0, 20)
+    keyLabel.Position = UDim2.new(0.75, 0, 0, 5)
+    keyLabel.BackgroundColor3 = UI_ACCENT_COLOR
+    keyLabel.TextColor3 = UI_TEXT_COLOR
+    keyLabel.Font = Enum.Font.GothamBold
+    keyLabel.TextSize = 14
+    keyLabel.Text = currentKey.Name
+    keyLabel.Parent = container
+
+    local waitingForKey = false
+
+    local function listenForKey(input)
+        if waitingForKey and input.UserInputType == Enum.UserInputType.Keyboard then
+            keyLabel.Text = input.KeyCode.Name
+            if container.OnKeyChanged then
+                container.OnKeyChanged(input.KeyCode)
+            end
+            waitingForKey = false
+        end
+    end
+
+    UserInputService.InputBegan:Connect(listenForKey)
+
+    keyLabel.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            waitingForKey = true
+            keyLabel.Text = "..."
+        end
+    end)
+
+    return container
+end
+
+-- Create the main screen GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "KomaHubGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = Player:WaitForChild("PlayerGui")
+
+-- Main container frame
+local mainFrame = CreateFrame(screenGui, UDim2.new(0, 450, 0, 520), UDim2.new(0.5, -225, 0.5, -260), "MainFrame")
+
+-- Title
+local title = CreateTextLabel(mainFrame, "22S DUELS - Koma Hub", UDim2.new(0, 10, 0, 10), UDim2.new(1, -20, 0, 28), 24, true)
+
+-- Left bar with icons and keybinds
+local leftBar = Instance.new("Frame")
+leftBar.Size = UDim2.new(0, 50, 1, -20)
+leftBar.Position = UDim2.new(0, 10, 0, 50)
+leftBar.BackgroundTransparency = 1
+leftBar.Parent = mainFrame
+
+local function createKeyIcon(text, position)
+    local iconFrame = Instance.new("Frame")
+    iconFrame.Size = UDim2.new(0, 40, 0, 40)
+    iconFrame.Position = position
+    iconFrame.BackgroundColor3 = UI_ACCENT_COLOR
+    iconFrame.BorderSizePixel = 0
+    iconFrame.Parent = leftBar
+    local uicorner = Instance.new("UICorner")
+    uicorner.Parent = iconFrame
+    uicorner.CornerRadius = UDim.new(0, 8)
+
+    local label = Instance.new("TextLabel")
+    label.Text = text
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = UI_BG_COLOR
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 24
+    label.Parent = iconFrame
+
+    return iconFrame
+end
+
+local icons = {}
+local iconTexts = {"V", "X", "N", "Q"}
+
+for i, txt in ipairs(iconTexts) do
+    icons[i] = createKeyIcon(txt, UDim2.new(0, 5, 0, (i-1)*50))
+end
+
+-- Main controls on the right side
+
+-- Speed Boost Toggle + Slider
+local speedToggleFrame, speedToggle = CreateToggle(mainFrame, "Speed Boost", UDim2.new(0, 70, 0, 50), Config.SpeedBoostEnabled)
+local speedSlider = CreateSlider(mainFrame, "Speed Boost Value", UDim2.new(0, 70, 0, 80), 10, 60, Config.SpeedBoostValue)
+
+-- Spin Bot Toggle + Slider
+local spinToggleFrame, spinToggle = CreateToggle(mainFrame, "Spin Bot", UDim2.new(0, 70, 0, 120), Config.SpinBotEnabled)
+local spinSlider = CreateSlider(mainFrame, "Spin Speed", UDim2.new(0, 70, 0, 150), 10, 60, Config.SpinSpeed)
+
+-- Auto Steal Toggle + Radius + StealWhenHold
+local autoStealToggleFrame, autoStealToggle = CreateToggle(mainFrame, "Auto Steal", UDim2.new(0, 70, 0, 190), Config.AutoStealEnabled)
+local autoStealRadiusSlider = CreateSlider(mainFrame, "Auto Steal Radius", UDim2.new(0, 70, 0, 220), 10, 60, Config.AutoStealRadius)
+local stealWhenHoldToggleFrame, stealWhenHoldToggle = CreateToggle(mainFrame, "Steal When Hold", UDim2.new(0, 70, 0, 260), Config.StealWhenHold)
+
+-- Anti Ragdoll Toggle
+local antiRagdollToggleFrame, antiRagdollToggle = CreateToggle(mainFrame, "Anti Ragdoll", UDim2.new(0, 70, 0, 300), Config.AntiRagdollEnabled)
+
+-- Unwalk Toggle
+local unwalkToggleFrame, unwalkToggle = CreateToggle(mainFrame, "Unwalk", UDim2.new(0, 70, 0, 340), Config.UnwalkEnabled)
+
+-- Keybind selectors for V, X, N, Q keys
+local keybindSpeed = CreateKeybindSelector(mainFrame, "Speed Boost Key", UDim2.new(0, 70, 0, 380), Config.Keybinds.SpeedBoost)
+local keybindSpin = CreateKeybindSelector(mainFrame, "Spin Bot Key", UDim2.new(0, 70, 0, 410), Config.Keybinds.SpinBot)
+local keybindAutoSteal = CreateKeybindSelector(mainFrame, "Auto Steal Key", UDim2.new(0, 70, 0, 440), Config.Keybinds.AutoSteal)
+local keybindOther = CreateKeybindSelector(mainFrame, "Other Key", UDim2.new(0, 70, 0, 470), Config.Keybinds.SomeOther)
+
+-- Save Config Button
+local saveButton = Instance.new("TextButton")
+saveButton.Size = UDim2.new(0, 120, 0, 30)
+saveButton.Position = UDim2.new(0, 70, 0, 510)
+saveButton.BackgroundColor3 = UI_ACCENT_COLOR
+saveButton.TextColor3 = UI_TEXT_COLOR
+saveButton.Font = Enum.Font.GothamBold
+saveButton.TextSize = 18
+saveButton.Text = "SAVE CONFIG"
+saveButton.Parent = mainFrame
+
+-- Save config function
+local function SaveConfig()
+    local data = {
+        SpeedBoostEnabled = Config.SpeedBoostEnabled,
+        SpeedBoostValue = Config.SpeedBoostValue,
+        SpinBotEnabled = Config.SpinBotEnabled,
+        SpinSpeed = Config.SpinSpeed,
+        AutoStealEnabled = Config.AutoStealEnabled,
+        AutoStealRadius = Config.AutoStealRadius,
+        StealWhenHold = Config.StealWhenHold,
+        AntiRagdollEnabled = Config.AntiRagdollEnabled,
+        UnwalkEnabled = Config.UnwalkEnabled,
+        Keybinds = {
+            SpeedBoost = Config.Keybinds.SpeedBoost.Name,
+            SpinBot = Config.Keybinds.SpinBot.Name,
+            AutoSteal = Config.Keybinds.AutoSteal.Name,
+            SomeOther = Config.Keybinds.SomeOther.Name,
+        }
+    }
+    local success, err = pcall(function()
+        if writefile then
+            writefile("KomaHubConfig.json", HttpService:JSONEncode(data))
+        end
+    end)
+    if success then
+        print("Config saved.")
+    else
+        warn("Failed to save config:", err)
+    end
+end
+
+saveButton.MouseButton1Click:Connect(SaveConfig)
+
+-- Load config if exists
+local function LoadConfig()
+    if isfile and isfile("KomaHubConfig.json") then
+        local success, data = pcall(function()
+            return HttpService:JSONDecode(readfile("KomaHubConfig.json"))
+        end)
+        if success and data then
+            Config.SpeedBoostEnabled = data.SpeedBoostEnabled or Config.SpeedBoostEnabled
+            Config.SpeedBoostValue = data.SpeedBoostValue or Config.SpeedBoostValue
+            Config.SpinBotEnabled = data.SpinBotEnabled or Config.SpinBotEnabled
+            Config.SpinSpeed = data.SpinSpeed or Config.SpinSpeed
+            Config.AutoStealEnabled = data.AutoStealEnabled or Config.AutoStealEnabled
+            Config.AutoStealRadius = data.AutoStealRadius or Config.AutoStealRadius
+            Config.StealWhenHold = data.StealWhenHold or Config.StealWhenHold
+            Config.AntiRagdollEnabled = data.AntiRagdollEnabled or Config.AntiRagdollEnabled
+            Config.UnwalkEnabled = data.UnwalkEnabled or Config.UnwalkEnabled
+            if data.Keybinds then
+                Config.Keybinds.SpeedBoost = Enum.KeyCode[data.Keybinds.SpeedBoost] or Config.Keybinds.SpeedBoost
+                Config.Keybinds.SpinBot = Enum.KeyCode[data.Keybinds.SpinBot] or Config.Keybinds.SpinBot
+                Config.Keybinds.AutoSteal = Enum.KeyCode[data.Keybinds.AutoSteal] or Config.Keybinds.AutoSteal
+                Config.Keybinds.SomeOther = Enum.KeyCode[data.Keybinds.SomeOther] or Config.Keybinds.SomeOther
+            end
+        end
+    end
+end
+
+LoadConfig()
+
+-- Connect UI toggle and slider updates to config
+
+speedToggle.MouseButton1Click:Connect(function()
+    Config.SpeedBoostEnabled = not Config.SpeedBoostEnabled
+    speedToggle.BackgroundColor3 = Config.SpeedBoostEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    speedToggle.Text = Config.SpeedBoostEnabled and "ON" or "OFF"
+end)
+
+speedSlider.OnValueChanged = function(value)
+    Config.SpeedBoostValue = value
+end
+
+spinToggle.MouseButton1Click:Connect(function()
+    Config.SpinBotEnabled = not Config.SpinBotEnabled
+    spinToggle.BackgroundColor3 = Config.SpinBotEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    spinToggle.Text = Config.SpinBotEnabled and "ON" or "OFF"
+end)
+
+spinSlider.OnValueChanged = function(value)
+    Config.SpinSpeed = value
+end
+
+autoStealToggle.MouseButton1Click:Connect(function()
+    Config.AutoStealEnabled = not Config.AutoStealEnabled
+    autoStealToggle.BackgroundColor3 = Config.AutoStealEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    autoStealToggle.Text = Config.AutoStealEnabled and "ON" or "OFF"
+end)
+
+autoStealRadiusSlider.OnValueChanged = function(value)
+    Config.AutoStealRadius = value
+end
+
+stealWhenHoldToggle.MouseButton1Click:Connect(function()
+    Config.StealWhenHold = not Config.StealWhenHold
+    stealWhenHoldToggle.BackgroundColor3 = Config.StealWhenHold and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    stealWhenHoldToggle.Text = Config.StealWhenHold and "ON" or "OFF"
+end)
+
+antiRagdollToggle.MouseButton1Click:Connect(function()
+    Config.AntiRagdollEnabled = not Config.AntiRagdollEnabled
+    antiRagdollToggle.BackgroundColor3 = Config.AntiRagdollEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    antiRagdollToggle.Text = Config.AntiRagdollEnabled and "ON" or "OFF"
+end)
+
+unwalkToggle.MouseButton1Click:Connect(function()
+    Config.UnwalkEnabled = not Config.UnwalkEnabled
+    unwalkToggle.BackgroundColor3 = Config.UnwalkEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+    unwalkToggle.Text = Config.UnwalkEnabled and "ON" or "OFF"
+end)
+
+keybindSpeed.OnKeyChanged = function(newKey)
+    if typeof(newKey) == "EnumItem" then
+        Config.Keybinds.SpeedBoost = newKey
+        icons[1]:FindFirstChildWhichIsA("TextLabel").Text = newKey.Name
+    end
+end
+
+keybindSpin.OnKeyChanged = function(newKey)
+    if typeof(newKey) == "EnumItem" then
+        Config.Keybinds.SpinBot = newKey
+        icons[2]:FindFirstChildWhichIsA("TextLabel").Text = newKey.Name
+    end
+end
+
+keybindAutoSteal.OnKeyChanged = function(newKey)
+    if typeof(newKey) == "EnumItem" then
+        Config.Keybinds.AutoSteal = newKey
+        icons[3]:FindFirstChildWhichIsA("TextLabel").Text = newKey.Name
+    end
+end
+
+keybindOther.OnKeyChanged = function(newKey)
+    if typeof(newKey) == "EnumItem" then
+        Config.Keybinds.SomeOther = newKey
+        icons[4]:FindFirstChildWhichIsA("TextLabel").Text = newKey.Name
+    end
+end
+
+-- Raycast wall detection for movement
+local function IsObstacleInFront(rootPart, direction, distance)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterDescendantsInstances = {Player.Character}
+    rayParams.FilterType = Enum.RaycastFilterType.Blacklist
+    local rayResult = Workspace:Raycast(rootPart.Position, direction.Unit * distance, rayParams)
+    return rayResult ~= nil
+end
+
+-- Main character references
+local function GetCharacter()
+    return Player.Character or Player.CharacterAdded:Wait()
+end
+
+-- Functions to implement features
+
+local function ApplySpeedBoost(char)
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    if not Config.SpeedBoostEnabled then
+        if hrp:FindFirstChild("AssemblyLinearVelocity") then
+            hrp.AssemblyLinearVelocity = Vector3.new(0, hrp.AssemblyLinearVelocity.Y, 0)
+        end
+        return
+    end
+
+    -- Move forward if no obstacle in front
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return end
+    local moveDir = hrp.CFrame.LookVector
+    if IsObstacleInFront(hrp, moveDir, 2) then
+        hrp.AssemblyLinearVelocity = Vector3.new(0, hrp.AssemblyLinearVelocity.Y, 0)
+        return
+    end
+
+    local velocity = moveDir * Config.SpeedBoostValue
+    hrp.AssemblyLinearVelocity = Vector3.new(velocity.X, hrp.AssemblyLinearVelocity.Y, velocity.Z)
+end
+
+local spinBodyAngularVelocity = nil
+
+local function ApplySpinBot(char)
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    if Config.SpinBotEnabled then
+        if not spinBodyAngularVelocity then
+            spinBodyAngularVelocity = Instance.new("BodyAngularVelocity")
+            spinBodyAngularVelocity.AngularVelocity = Vector3.new(0, math.rad(Config.SpinSpeed), 0)
+            spinBodyAngularVelocity.MaxTorque = Vector3.new(0, math.huge, 0)
+            spinBodyAngularVelocity.P = 1000
+            spinBodyAngularVelocity.Parent = hrp
+        else
+            spinBodyAngularVelocity.AngularVelocity = Vector3.new(0, math.rad(Config.SpinSpeed), 0)
+        end
+    else
+        if spinBodyAngularVelocity then
+            spinBodyAngularVelocity:Destroy()
+            spinBodyAngularVelocity = nil
+        end
+    end
+end
+
+local function AutoSteal(char)
+    local rootPos = char.HumanoidRootPart.Position
+    for _, obj in pairs(Workspace:GetDescendants()) do
+        if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
+            local parent = obj.Parent
+            if parent and parent:IsA("BasePart") and (parent.Position - rootPos).Magnitude <= Config.AutoStealRadius then
+                pcall(function()
+                    if obj:IsA("ProximityPrompt") then
+                        if Config.StealWhenHold then
+                            if UserInputService:IsKeyDown(Config.Keybinds.AutoSteal) then
+                                obj:InputHoldBegin()
+                                wait(0.1)
+                                obj:InputHoldEnd()
+                            end
+                        else
+                            obj:InputHoldBegin()
+                            wait(0.1)
+                            obj:InputHoldEnd()
+                        end
+                    elseif obj:IsA("ClickDetector") then
+                        fireclickdetector(obj)
+                    end
+                end)
+            end
+        end
+    end
+end
+
+local function AntiRagdoll(char)
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+
+    if Config.AntiRagdollEnabled then
+        if humanoid:GetState() == Enum.HumanoidStateType.Ragdoll
+        or humanoid:GetState() == Enum.HumanoidStateType.FallingDown then
+            humanoid:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end
+end
+
+local function ApplyUnwalk(char)
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    if Config.UnwalkEnabled then
+        hrp.AssemblyLinearVelocity = Vector3.new(0, hrp.AssemblyLinearVelocity.Y, 0)
+    end
+end
+
+-- Input handling for toggling with keys
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    local key = input.KeyCode
+    if key == Config.Keybinds.SpeedBoost then
+        Config.SpeedBoostEnabled = not Config.SpeedBoostEnabled
+        speedToggle.BackgroundColor3 = Config.SpeedBoostEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+        speedToggle.Text = Config.SpeedBoostEnabled and "ON" or "OFF"
+    elseif key == Config.Keybinds.SpinBot then
+        Config.SpinBotEnabled = not Config.SpinBotEnabled
+        spinToggle.BackgroundColor3 = Config.SpinBotEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+        spinToggle.Text = Config.SpinBotEnabled and "ON" or "OFF"
+    elseif key == Config.Keybinds.AutoSteal then
+        Config.AutoStealEnabled = not Config.AutoStealEnabled
+        autoStealToggle.BackgroundColor3 = Config.AutoStealEnabled and UI_ACCENT_COLOR or Color3.fromRGB(80, 80, 80)
+        autoStealToggle.Text = Config.AutoStealEnabled and "ON" or "OFF"
+    elseif key == Config.Keybinds.SomeOther then
+        -- Ezt a gombot te bővítheted tovább
+    end
+end)
+
+-- Main heartbeat loop
+
+RunService.Heartbeat:Connect(function()
+    pcall(function()
+        local char = GetCharacter()
+        if not char then return end
+        ApplySpeedBoost(char)
+        ApplySpinBot(char)
+        if Config.AutoStealEnabled then
+            AutoSteal(char)
+        end
+        AntiRagdoll(char)
+        ApplyUnwalk(char)
+    end)
+end)
+
